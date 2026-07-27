@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Generador de Packs .wastickers</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+  :root{
+    --paper:#f0ede4;
+    --ink:#1c1a17;
+    --sticker-yellow:#f4c945;
+    --sticker-pink:#ff8fb1;
+    --sticker-teal:#2f8f7e;
+    --sticker-blue:#5b8def;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0;
+    background:var(--paper);
+    background-image:radial-gradient(circle at 20px 20px, rgba(0,0,0,0.05) 1px, transparent 1px);
+    background-size:22px 22px;
+    color:var(--ink);
+    font-family:'Segoe UI', system-ui, sans-serif;
+    min-height:100vh;
+    padding:24px 16px 60px;
+  }
+  .wrap{max-width:640px;margin:0 auto;}
+  header{margin-bottom:28px;text-align:center;}
+  .badge{
+    display:inline-block;background:var(--ink);color:var(--paper);
+    font-size:12px;letter-spacing:.14em;text-transform:uppercase;
+    padding:5px 12px;border-radius:999px;margin-bottom:14px;
+  }
+  h1{
+    font-family:'Comic Sans MS', 'Segoe UI', sans-serif;
+    font-size:38px;margin:0;line-height:1;transform:rotate(-1.5deg);
+  }
+  h1 span{
+    display:inline-block;background:var(--sticker-yellow);padding:2px 10px;
+    border:3px solid var(--ink);border-radius:10px 14px 10px 16px;
+    box-shadow:4px 4px 0 var(--ink);
+  }
+  .sub{margin-top:14px;font-size:14px;opacity:.75;max-width:440px;margin-left:auto;margin-right:auto;}
+  .card{
+    background:#fff;border:3px solid var(--ink);border-radius:18px;
+    box-shadow:6px 6px 0 var(--ink);padding:22px;margin-bottom:22px;
+  }
+  label.field{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.08em;font-weight:700;margin-bottom:6px;}
+  input[type=text]{
+    width:100%;border:2px solid var(--ink);border-radius:10px;padding:10px 12px;
+    font-size:15px;background:var(--paper);margin-bottom:16px;
+  }
+  input[type=text]:focus{outline:3px solid var(--sticker-teal);outline-offset:1px;}
+  .dropzone{
+    border:3px dashed var(--ink);border-radius:14px;padding:30px 16px;text-align:center;
+    cursor:pointer;transition:background .15s, transform .15s;
+    background:repeating-linear-gradient(135deg, rgba(0,0,0,.02) 0 10px, transparent 10px 20px);
+  }
+  .dropzone.drag{background:var(--sticker-yellow);transform:scale(1.01);}
+  .dropzone p{margin:0;font-size:14px;}
+  .dropzone strong{display:block;font-size:16px;margin-bottom:4px;}
+  input[type=file]{display:none;}
+
+  .zip-row{
+    margin-top:16px;
+    display:flex;align-items:center;gap:10px;
+    border-top:2px dashed rgba(0,0,0,.15);
+    padding-top:16px;
+  }
+  .zip-row p{margin:0;font-size:12px;opacity:.7;flex:1;}
+  button.zip-btn{
+    flex-shrink:0;
+    border:2px solid var(--ink);
+    background:var(--sticker-blue);
+    color:#fff;
+    font-weight:700;
+    font-size:13px;
+    padding:10px 16px;
+    border-radius:10px;
+    cursor:pointer;
+    box-shadow:3px 3px 0 var(--ink);
+    white-space:nowrap;
+  }
+  button.zip-btn:hover{transform:translate(-1px,-1px);box-shadow:4px 4px 0 var(--ink);}
+  button.zip-btn:active{transform:translate(0,0);box-shadow:1px 1px 0 var(--ink);}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fill, minmax(74px,1fr));gap:10px;margin-top:18px;}
+  .thumb{position:relative;aspect-ratio:1;border:2px solid var(--ink);border-radius:12px;overflow:hidden;background:#fff;}
+  .thumb img{width:100%;height:100%;object-fit:contain;}
+  .thumb .rm{position:absolute;top:2px;right:2px;width:20px;height:20px;background:var(--ink);color:#fff;border:none;border-radius:50%;font-size:12px;line-height:1;cursor:pointer;}
+  .thumb.tray{outline:3px solid var(--sticker-teal);outline-offset:2px;}
+  .thumb .tag{position:absolute;bottom:0;left:0;right:0;background:var(--sticker-teal);color:#fff;font-size:9px;text-align:center;letter-spacing:.05em;text-transform:uppercase;padding:2px 0;}
+  .thumb .gif-tag{position:absolute;top:2px;left:2px;background:var(--sticker-blue);color:#fff;font-size:9px;font-weight:700;padding:1px 5px;border-radius:5px;}
+
+  .count{font-size:12px;opacity:.65;margin-top:10px;}
+  button#build{
+    width:100%;padding:15px;font-size:16px;font-weight:700;border:3px solid var(--ink);
+    border-radius:12px;background:var(--sticker-pink);color:var(--ink);cursor:pointer;
+    box-shadow:4px 4px 0 var(--ink);transition:transform .1s, box-shadow .1s;
+  }
+  button#build:hover:not(:disabled){transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--ink);}
+  button#build:active:not(:disabled){transform:translate(0,0);box-shadow:2px 2px 0 var(--ink);}
+  button#build:disabled{opacity:.4;cursor:not-allowed;}
+  #status{margin-top:14px;font-size:13px;text-align:center;min-height:18px;}
+  #status.ok{color:var(--sticker-teal);font-weight:700;}
+  #status.err{color:#c0392b;font-weight:700;}
+
+  #progressWrap{display:none;margin-top:16px;}
+  #progressWrap.show{display:block;}
+  .progress-track{
+    position:relative;
+    height:26px;
+    background:var(--paper);
+    border:3px solid var(--ink);
+    border-radius:999px;
+    overflow:visible;
+    box-shadow:inset 2px 2px 0 rgba(0,0,0,.08);
+  }
+  .progress-fill{
+    height:100%;
+    width:0%;
+    border-radius:999px 0 0 999px;
+    background:linear-gradient(90deg, var(--sticker-pink), var(--sticker-yellow));
+    transition:width .25s ease;
+    position:relative;
+  }
+  .progress-cat-row{
+    text-align:center;
+    margin-top:8px;
+  }
+  .progress-cat{
+    display:inline-block;
+    font-size:30px;
+    filter:drop-shadow(1px 1px 0 var(--ink));
+    animation: catShake 0.5s ease-in-out infinite;
+    transform-origin:50% 80%;
+  }
+  @keyframes catShake{
+    0%, 100% { transform: rotate(-10deg); }
+    50% { transform: rotate(10deg); }
+  }
+  .progress-caption{
+    text-align:center;
+    font-size:11.5px;
+    opacity:.6;
+    margin-top:4px;
+    font-style:italic;
+  }
+  .progress-label{
+    text-align:center;
+    font-size:12px;
+    font-weight:700;
+    margin-top:8px;
+    letter-spacing:.02em;
+  }
+  .compat-row{
+    display:flex;align-items:flex-start;gap:10px;
+    margin-top:16px;padding-top:16px;
+    border-top:2px dashed rgba(0,0,0,.15);
+    font-size:12px;
+  }
+  .compat-row input{margin-top:3px;flex-shrink:0;width:16px;height:16px;}
+  .compat-row label{cursor:pointer;line-height:1.5;}
+  .compat-row strong{display:block;font-size:13px;}
+  #shareBtn{
+    display:none;
+    width:100%;margin-top:10px;padding:13px;font-size:15px;font-weight:700;
+    border:3px solid var(--ink);border-radius:12px;background:var(--sticker-blue);color:#fff;cursor:pointer;
+    box-shadow:4px 4px 0 var(--ink);
+  }
+  #shareBtn.show{display:block;}
+  .hint{font-size:12px;opacity:.6;margin-top:6px;line-height:1.5;}
+  footer{text-align:center;font-size:11px;opacity:.45;margin-top:26px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span class="badge">Sticker Toolkit</span>
+    <h1><span>.wastickers</span> Maker</h1>
+    <p class="sub">Sube tus imágenes o escanea un .zip, arma el pack y descarga el archivo listo para tu app de stickers de WhatsApp. Los GIF se convierten a WEBP animado de verdad.</p>
+  </header>
+
+  <div class="card">
+    <label class="field" for="title">Nombre del pack</label>
+    <input type="text" id="title" placeholder="Ej: MICHIS" maxlength="30">
+    <label class="field" for="author">Autor</label>
+    <input type="text" id="author" placeholder="Ej: Tu nombre o @usuario" maxlength="40">
+
+    <label class="field">Stickers</label>
+    <div class="dropzone" id="dropzone">
+      <strong>📥 Suelta tus imágenes aquí</strong>
+      <p>o toca para elegir (PNG, JPG, WEBP, GIF · hasta 30 stickers)</p>
+    </div>
+    <input type="file" id="fileInput" accept="image/*" multiple>
+
+    <div class="zip-row">
+      <p>¿Tienes un .zip con tus stickers adentro?</p>
+      <button type="button" class="zip-btn" id="zipBtn">📦 Escanear ZIP</button>
+    </div>
+    <input type="file" id="zipInput" accept=".zip,application/zip">
+
+    <div class="grid" id="grid"></div>
+    <p class="count" id="count"></p>
+    <p class="hint">El primer sticker se usa como ícono de la bandeja (verde) — toca cualquier miniatura para elegir otro.</p>
+
+    <div class="compat-row">
+      <input type="checkbox" id="animatedToggle" checked>
+      <label for="animatedToggle">
+        <strong>😼 Animar los GIF (motor real: libwebp)</strong>
+        Usa el mismo encoder de Google que usan las apps de stickers (WebAssembly), no un parche casero. Ajusta calidad y frames automáticamente para cumplir el límite de WhatsApp (500 KB animado). Si aun así no cabe, ese sticker se guarda como imagen fija para que nunca salga roto.
+      </label>
+    </div>
+
+    <div class="zip-row">
+      <p>¿Prefieres agregar los animados uno por uno desde tu app? Descarga los GIF originales sin procesar.</p>
+      <button type="button" class="zip-btn" id="gifExportBtn" style="background:var(--sticker-pink)">🎞️ Descargar GIFs</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <button id="build" disabled>Generar pack .wastickers</button>
+    <div id="progressWrap">
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+      <div class="progress-cat-row">
+        <span class="progress-cat" id="progressCat">🐾</span>
+      </div>
+      <p class="progress-label" id="progressLabel"></p>
+      <p class="progress-caption">Ten un poco de paciencia, los GIF tardan un poquito en procesar 🎞️😽</p>
+    </div>
+    <p id="status"></p>
+    <button id="shareBtn">📤 Compartir / Enviar a mi app de stickers</button>
+  </div>
+
+  <footer>Todo se procesa en tu navegador. Ninguna imagen se sube a ningún servidor.</footer>
+</div>
+
+<script>
+/* ================= Estado ================= */
+let items = []; // {id, file, url, isGif}
+let trayId = null;
+const MAX_STICKERS = 30;
+
+const dropzone = document.getElementById('dropzone');
+const fileInput = document.getElementById('fileInput');
+const zipBtn = document.getElementById('zipBtn');
+const zipInput = document.getElementById('zipInput');
+const grid = document.getElementById('grid');
+const countEl = document.getElementById('count');
+const buildBtn = document.getElementById('build');
+const statusEl = document.getElementById('status');
+const titleInput = document.getElementById('title');
+const authorInput = document.getElementById('author');
+const animatedToggle = document.getElementById('animatedToggle');
+const progressWrap = document.getElementById('progressWrap');
+const progressFill = document.getElementById('progressFill');
+const progressCat = document.getElementById('progressCat');
+const progressLabel = document.getElementById('progressLabel');
+const shareBtn = document.getElementById('shareBtn');
+const IMAGE_EXT = /\.(png|jpe?g|webp|gif)$/i;
+let lastPackFile = null;
+
+function setProgress(pct, label){
+  progressWrap.classList.add('show');
+  progressFill.style.width = pct + '%';
+  progressLabel.textContent = label || '';
+}
+function hideProgress(){
+  progressWrap.classList.remove('show');
+  progressFill.style.width = '0%';
+}
+
+/* ================= Entradas: imágenes sueltas ================= */
+dropzone.addEventListener('click', () => fileInput.click());
+['dragover','dragenter'].forEach(ev => dropzone.addEventListener(ev, e => { e.preventDefault(); dropzone.classList.add('drag'); }));
+['dragleave','drop'].forEach(ev => dropzone.addEventListener(ev, e => { e.preventDefault(); dropzone.classList.remove('drag'); }));
+dropzone.addEventListener('drop', e => addImages(Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'))));
+fileInput.addEventListener('change', e => { addImages(Array.from(e.target.files)); fileInput.value=''; });
+
+/* ================= Entrada: botón escanear ZIP ================= */
+zipBtn.addEventListener('click', () => zipInput.click());
+zipInput.addEventListener('change', async e => {
+  const file = e.target.files[0];
+  zipInput.value = '';
+  if(!file) return;
+  statusEl.className = '';
+  statusEl.textContent = `Leyendo ${file.name}…`;
+  try{
+    const zip = await JSZip.loadAsync(file);
+    const entries = Object.values(zip.files).filter(en => !en.dir && IMAGE_EXT.test(en.name));
+    if(entries.length === 0){
+      statusEl.className = 'err';
+      statusEl.textContent = 'No encontré imágenes (png/jpg/webp/gif) dentro de ese zip.';
+      return;
+    }
+    const extracted = [];
+    for(const entry of entries){
+      if(items.length + extracted.length >= MAX_STICKERS) break;
+      const blob = await entry.async('blob');
+      const ext = entry.name.split('.').pop().toLowerCase();
+      const mime = ext === 'gif' ? 'image/gif' : ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+      extracted.push(new File([blob], entry.name, {type: mime}));
+    }
+    addImages(extracted);
+    statusEl.className = 'ok';
+    statusEl.textContent = `Se agregaron ${extracted.length} stickers desde ${file.name}.`;
+  }catch(err){
+    console.error(err);
+    statusEl.className = 'err';
+    statusEl.textContent = `No pude leer ${file.name}: ${err.message}`;
+  }
+});
+
+function countGifFrames(buf){
+  const data = new Uint8Array(buf);
+  let p = 6;
+  function u16(){ const v = data[p] | (data[p+1] << 8); p += 2; return v; }
+  u16(); u16(); // ancho/alto lógico
+  const packed = data[p++];
+  const gctFlag = (packed & 0x80) !== 0;
+  const gctSize = 2 << (packed & 0x07);
+  p += 2;
+  if(gctFlag) p += 3 * gctSize;
+  let count = 0;
+  while(p < data.length){
+    const blockId = data[p++];
+    if(blockId === 0x21){
+      p++; // label
+      let size;
+      while((size = data[p++]) !== 0) p += size;
+    } else if(blockId === 0x2C){
+      count++;
+      u16(); u16(); u16(); u16(); // left, top, width, height
+      const packedID = data[p++];
+      const lctFlag = (packedID & 0x80) !== 0;
+      const lctSize = 2 << (packedID & 0x07);
+      if(lctFlag) p += 3 * lctSize;
+      p++; // min code size
+      let size;
+      while((size = data[p++]) !== 0) p += size;
+    } else if(blockId === 0x3B){
+      break;
+    } else {
+      break;
+    }
+  }
+  return count;
+}
+
+function addImages(files){
+  for(const f of files){
+    if(items.length >= MAX_STICKERS) break;
+    const id = crypto.randomUUID();
+    const url = URL.createObjectURL(f);
+    const isGif = f.type === 'image/gif' || /\.gif$/i.test(f.name || '');
+    const item = {id, file:f, url, isGif, frameCount: null, isAnimWebp: false};
+    items.push(item);
+    if(trayId === null) trayId = id;
+    if(isGif){
+      f.arrayBuffer().then(buf => {
+        try{ item.frameCount = countGifFrames(buf); } catch(e){ item.frameCount = null; }
+        renderGrid();
+      }).catch(()=>{});
+    } else {
+      isAnimatedWebp(f).then(res => {
+        if(res){ item.isAnimWebp = true; renderGrid(); }
+      }).catch(()=>{});
+    }
+  }
+  renderGrid();
+}
+
+function renderGrid(){
+  grid.innerHTML = '';
+  items.forEach(it => {
+    const div = document.createElement('div');
+    div.className = 'thumb' + (it.id === trayId ? ' tray' : '');
+    div.innerHTML = `
+      <img src="${it.url}" alt="sticker">
+      ${it.isGif ? `<div class="gif-tag">GIF${it.frameCount != null ? (it.frameCount > 1 ? ' ·'+it.frameCount+'f' : ' ·1f 😕') : ' ·…'}</div>` : ''}
+      ${it.isAnimWebp ? `<div class="gif-tag" style="background:var(--sticker-blue)">WEBP·anim ✓</div>` : ''}
+      <button class="rm" title="Quitar" data-id="${it.id}">×</button>
+      ${it.id === trayId ? '<div class="tag">Ícono</div>' : ''}
+    `;
+    div.addEventListener('click', (e) => { if(e.target.classList.contains('rm')) return; trayId = it.id; renderGrid(); });
+    div.querySelector('.rm').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = e.target.dataset.id;
+      items = items.filter(x => x.id !== id);
+      if(trayId === id) trayId = items.length ? items[0].id : null;
+      renderGrid();
+    });
+    grid.appendChild(div);
+  });
+  countEl.textContent = items.length ? `${items.length} / ${MAX_STICKERS} stickers cargados` : '';
+  buildBtn.disabled = items.length < 3;
+}
+
+/* ================= Conversión de imágenes estáticas ================= */
+function loadImageEl(file){
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+function drawContain(ctx, source, srcW, srcH, size){
+  ctx.clearRect(0,0,size,size);
+  const scale = Math.min(size / srcW, size / srcH);
+  const w = srcW * scale, h = srcH * scale;
+  const x = (size - w) / 2, y = (size - h) / 2;
+  ctx.drawImage(source, x, y, w, h);
+}
+
+async function staticToSquareCanvas(file, size){
+  const img = await loadImageEl(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  drawContain(canvas.getContext('2d'), img, img.width, img.height, size);
+  return canvas;
+}
+
+function canvasToBlob(canvas, type, quality){
+  return new Promise(resolve => canvas.toBlob(resolve, type, quality));
+}
+
+/* ================= Decodificador GIF (GIF87a/89a + LZW) ================= */
+function parseGIF(buf){
+  const data = new Uint8Array(buf);
+  let p = 6; // saltar "GIF87a"/"GIF89a"
+  function u16(){ const v = data[p] | (data[p+1] << 8); p += 2; return v; }
+  const screenWidth = u16();
+  const screenHeight = u16();
+  const packed = data[p++];
+  const gctFlag = (packed & 0x80) !== 0;
+  const gctSize = 2 << (packed & 0x07);
+  p += 2; // bg color index + pixel aspect ratio
+  let gct = null;
+  if(gctFlag){
+    gct = [];
+    for(let i=0;i<gctSize;i++){ gct.push([data[p],data[p+1],data[p+2]]); p += 3; }
+  }
+  const frames = [];
+  let transparentIndex = -1, disposalMethod = 0, delayTime = 10;
+
+  while(p < data.length){
+    const blockId = data[p++];
+    if(blockId === 0x21){
+      const label = data[p++];
+      if(label === 0xF9){
+        p++; // block size (4)
+        const gce = data[p++];
+        disposalMethod = (gce >> 2) & 0x07;
+        const transpFlag = (gce & 0x01) !== 0;
+        delayTime = u16();
+        const ti = data[p++];
+        transparentIndex = transpFlag ? ti : -1;
+        p++; // terminator
+      } else {
+        let size;
+        while((size = data[p++]) !== 0) p += size;
+      }
+    } else if(blockId === 0x2C){
+      const left = u16(), top = u16(), width = u16(), height = u16();
+      const packedID = data[p++];
+      const lctFlag = (packedID & 0x80) !== 0;
+      const interlace = (packedID & 0x40) !== 0;
+      const lctSize = 2 << (packedID & 0x07);
+      let colorTable = gct;
+      if(lctFlag){
+        colorTable = [];
+        for(let i=0;i<lctSize;i++){ colorTable.push([data[p],data[p+1],data[p+2]]); p += 3; }
+      }
+      const minCodeSize = data[p++];
+      const codeBytes = [];
+      let size;
+      while((size = data[p++]) !== 0){
+        for(let i=0;i<size;i++) codeBytes.push(data[p+i]);
+        p += size;
+      }
+      let indices = lzwDecode(minCodeSize, codeBytes, width * height);
+      if(interlace) indices = deinterlace(indices, width, height);
+      frames.push({ left, top, width, height, colorTable, indices, transparentIndex, disposalMethod, delay: delayTime * 10 });
+      transparentIndex = -1; disposalMethod = 0; delayTime = 10;
+    } else if(blockId === 0x3B){
+      break;
+    } else {
+      break;
+    }
+  }
+  return { width: screenWidth, height: screenHeight, frames };
+}
+
+function lzwDecode(minCodeSize, data, pixelCount){
+  const CLEAR = 1 << minCodeSize;
+  const EOI = CLEAR + 1;
+  let codeSize, dict;
+  function resetDict(){
+    dict = [];
+    for(let i=0;i<CLEAR;i++) dict[i] = [i];
+    dict[CLEAR] = null; dict[EOI] = null;
+    codeSize = minCodeSize + 1;
+  }
+  resetDict();
+  const output = new Uint8Array(pixelCount);
+  let outPos = 0, bitBuf = 0, bitCount = 0, bytePos = 0, prev = null;
+  function readCode(){
+    while(bitCount < codeSize){
+      bitBuf |= (data[bytePos++] || 0) << bitCount;
+      bitCount += 8;
+    }
+    const code = bitBuf & ((1 << codeSize) - 1);
+    bitBuf >>= codeSize; bitCount -= codeSize;
+    return code;
+  }
+  while(outPos < pixelCount && bytePos <= data.length){
+    const code = readCode();
+    if(code === CLEAR){ resetDict(); prev = null; continue; }
+    if(code === EOI) break;
+    let entry;
+    if(dict[code]) entry = dict[code];
+    else if(code === dict.length && prev) entry = prev.concat([prev[0]]);
+    else break;
+    for(let i=0;i<entry.length && outPos<pixelCount;i++) output[outPos++] = entry[i];
+    if(prev){
+      dict.push(prev.concat([entry[0]]));
+      if(dict.length === (1 << codeSize) && codeSize < 12) codeSize++;
+    }
+    prev = entry;
+  }
+  return output;
+}
+
+function deinterlace(indices, width, height){
+  const out = new Uint8Array(indices.length);
+  const passes = [[0,8],[4,8],[2,4],[1,2]];
+  let srcRow = 0;
+  for(const [start, step] of passes){
+    for(let row = start; row < height; row += step){
+      const s = srcRow * width, d = row * width;
+      for(let x=0;x<width;x++) out[d+x] = indices[s+x];
+      srcRow++;
+    }
+  }
+  return out;
+}
+
+/* Compone los frames del GIF sobre un canvas lógico, respetando disposal/transparencia */
+function composeGifFrames(gif){
+  const { width, height, frames } = gif;
+  const canvas = document.createElement('canvas');
+  canvas.width = width; canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0,0,width,height);
+  const composed = [];
+  let pendingDisposal = 0, pendingRect = null, snapshot = null;
+
+  for(const frame of frames){
+    if(pendingDisposal === 2 && pendingRect){
+      ctx.clearRect(pendingRect.left, pendingRect.top, pendingRect.width, pendingRect.height);
+    } else if(pendingDisposal === 3 && snapshot){
+      ctx.putImageData(snapshot, 0, 0);
+    }
+    if(frame.disposalMethod === 3){
+      snapshot = ctx.getImageData(0, 0, width, height);
+    }
+    const table = frame.colorTable || [];
+    const frameImgData = ctx.createImageData(frame.width, frame.height);
+    for(let i=0;i<frame.indices.length;i++){
+      const idx = frame.indices[i], o = i*4;
+      if(idx === frame.transparentIndex){
+        frameImgData.data[o+3] = 0;
+      } else {
+        const c = table[idx] || [0,0,0];
+        frameImgData.data[o] = c[0]; frameImgData.data[o+1] = c[1];
+        frameImgData.data[o+2] = c[2]; frameImgData.data[o+3] = 255;
+      }
+    }
+    const tmp = document.createElement('canvas');
+    tmp.width = frame.width; tmp.height = frame.height;
+    tmp.getContext('2d').putImageData(frameImgData, 0, 0);
+    ctx.drawImage(tmp, frame.left, frame.top);
+
+    composed.push({ imageData: ctx.getImageData(0, 0, width, height), delay: Math.max(frame.delay || 100, 20) });
+    pendingDisposal = frame.disposalMethod;
+    pendingRect = { left: frame.left, top: frame.top, width: frame.width, height: frame.height };
+  }
+  return { width, height, frames: composed };
+}
+
+function imageDataToSquareCanvas(imageData, srcW, srcH, size){
+  const src = document.createElement('canvas');
+  src.width = srcW; src.height = srcH;
+  src.getContext('2d').putImageData(imageData, 0, 0);
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  drawContain(canvas.getContext('2d'), src, srcW, srcH, size);
+  return canvas;
+}
+
+/* ================= Encoder real de WEBP animado (libwebp compilado a WASM) ================= */
+let webpModulePromise = null;
+function loadWebpModule(){
+  if(!webpModulePromise){
+    webpModulePromise = import('https://cdn.jsdelivr.net/npm/wasm-webp@0.1.0/dist/esm/webp-wasm.js')
+      .then(mod => mod.default());
+  }
+  return webpModulePromise;
+}
+
+async function buildAnimatedWebp(frameCanvases, canvasW, canvasH, qualityPct){
+  const module = await loadWebpModule();
+  const frameVector = new module.VectorWebPAnimationFrame();
+  for(const f of frameCanvases){
+    const ctx = f.canvas.getContext('2d');
+    const imgData = ctx.getImageData(0, 0, canvasW, canvasH);
+    frameVector.push_back({
+      duration: Math.max(Math.round(f.delay), 20),
+      data: new Uint8Array(imgData.data.buffer.slice(0)),
+      config: { lossless: 0, quality: qualityPct },
+      has_config: true
+    });
+  }
+  const bytes = module.encodeAnimation(canvasW, canvasH, true, frameVector);
+  if(!bytes) throw new Error('El encoder no devolvió datos');
+  return new Blob([bytes], {type:'image/webp'});
+}
+
+/* ================= Límites de WhatsApp y compresión automática ================= */
+const STATIC_LIMIT = 100 * 1024;   // 100 KB por sticker estático
+const ANIMATED_LIMIT = 500 * 1024; // 500 KB por sticker animado
+let conversionReport = { compressed: 0, downgraded: 0, oversizedPassthrough: 0 };
+
+function dropEveryOtherFrame(frames){
+  const out = [];
+  for(let i=0;i<frames.length;i+=2){
+    const a = frames[i], b = frames[i+1];
+    out.push({ imageData: a.imageData, delay: a.delay + (b ? b.delay : 0) });
+  }
+  return out;
+}
+
+async function compressStaticToBudget(canvas, budget){
+  let quality = 0.92;
+  let blob = await canvasToBlob(canvas, 'image/webp', quality);
+  while(blob.size > budget && quality > 0.3){
+    quality -= 0.12;
+    blob = await canvasToBlob(canvas, 'image/webp', quality);
+  }
+  return blob;
+}
+
+async function compressAnimatedToBudget(composedFrames, size, budget){
+  let frames = composedFrames;
+  while(frames.length > 60) frames = dropEveryOtherFrame(frames);
+
+  let qualityPct = 80; // libwebp usa escala 0-100
+  let wasCompressed = false;
+  for(let attempt=0; attempt<14; attempt++){
+    const frameCanvases = frames.map(fr => ({
+      canvas: imageDataToSquareCanvas(fr.imageData, fr.imageData.width, fr.imageData.height, size),
+      delay: fr.delay
+    }));
+    const blob = await buildAnimatedWebp(frameCanvases, size, size, qualityPct);
+    if(blob.size <= budget || (qualityPct <= 30 && frames.length <= 6)){
+      if(wasCompressed) conversionReport.compressed++;
+      return { blob, ok: blob.size <= budget };
+    }
+    wasCompressed = true;
+    if(qualityPct > 35){
+      qualityPct -= 15;
+    } else if(frames.length > 6){
+      frames = dropEveryOtherFrame(frames);
+    } else {
+      qualityPct -= 5;
+    }
+  }
+  return { blob: null, ok: false };
+}
+
+/* Convierte un sticker (imagen o gif) al webp final (animado si aplica) */
+async function isAnimatedWebp(file){
+  try{
+    const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+    const str = String.fromCharCode.apply(null, head);
+    // revisamos la firma real (RIFF....WEBP) sin importar cómo esté nombrado o etiquetado el archivo
+    return str.slice(0,4) === 'RIFF' && str.slice(8,12) === 'WEBP' && str.includes('ANIM');
+  }catch(e){ return false; }
+}
+
+async function isRealGif(file){
+  try{
+    const head = new Uint8Array(await file.slice(0, 6).arrayBuffer());
+    const str = String.fromCharCode.apply(null, head);
+    return str === 'GIF87a' || str === 'GIF89a';
+  }catch(e){
+    return file.type === 'image/gif' || /\.gif$/i.test(file.name || '');
+  }
+}
+
+async function stickerToWebpBlob(file, size, allowAnimated){
+  // Ya es un WEBP animado válido de origen (ej. stickers de TikTok).
+  // No lo pegamos tal cual (viene en su tamaño original, WhatsApp exige 512x512 exacto):
+  // lo decodificamos, lo reescalamos de verdad y lo recodificamos con el motor real.
+  if(await isAnimatedWebp(file)){
+    try{
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const module = await loadWebpModule();
+      const decoded = module.decodeAnimation(buf, true);
+      if(decoded && decoded.length > 0){
+        const composedFrames = decoded.map(fr => ({
+          imageData: new ImageData(new Uint8ClampedArray(fr.data), fr.width, fr.height),
+          delay: Math.max(fr.duration || 100, 20)
+        }));
+        if(allowAnimated && composedFrames.length > 1){
+          const result = await compressAnimatedToBudget(composedFrames, size, ANIMATED_LIMIT);
+          if(result.blob && result.ok) return result.blob;
+          conversionReport.downgraded++;
+        }
+        const first = composedFrames[0];
+        const canvas = imageDataToSquareCanvas(first.imageData, first.imageData.width, first.imageData.height, size);
+        return await compressStaticToBudget(canvas, STATIC_LIMIT);
+      }
+    }catch(err){
+      console.warn('No se pudo decodificar el WEBP animado de origen, se manda tal cual (riesgo de tamaño incorrecto):', err);
+      conversionReport.oversizedPassthrough = (conversionReport.oversizedPassthrough || 0) + 1;
+      return file;
+    }
+  }
+  const isGif = await isRealGif(file);
+  if(isGif){
+    try{
+      const buf = await file.arrayBuffer();
+      const gif = parseGIF(buf);
+      const composed = composeGifFrames(gif);
+      if(allowAnimated && composed.frames.length > 1){
+        const result = await compressAnimatedToBudget(composed.frames, size, ANIMATED_LIMIT);
+        if(result.blob && result.ok) return result.blob;
+        // no logró bajar del límite animado: cae a estático para no romper el sticker
+        conversionReport.downgraded++;
+        const canvas = imageDataToSquareCanvas(composed.frames[0].imageData, composed.width, composed.height, size);
+        return await compressStaticToBudget(canvas, STATIC_LIMIT);
+      }
+      const canvas = imageDataToSquareCanvas(composed.frames[0].imageData, composed.width, composed.height, size);
+      return await compressStaticToBudget(canvas, STATIC_LIMIT);
+    }catch(err){
+      console.warn('Conversión de GIF falló, se usa la imagen tal cual:', err);
+      const canvas = await staticToSquareCanvas(file, size);
+      return await compressStaticToBudget(canvas, STATIC_LIMIT);
+    }
+  }
+  const canvas = await staticToSquareCanvas(file, size);
+  return await compressStaticToBudget(canvas, STATIC_LIMIT);
+}
+
+async function stickerFirstFramePngBlob(file, size){
+  const isGif = await isRealGif(file);
+  if(isGif){
+    try{
+      const buf = await file.arrayBuffer();
+      const gif = parseGIF(buf);
+      const composed = composeGifFrames(gif);
+      const canvas = imageDataToSquareCanvas(composed.frames[0].imageData, composed.width, composed.height, size);
+      return await canvasToBlob(canvas, 'image/png', 1);
+    }catch(err){ /* cae al camino normal */ }
+  }
+  const canvas = await staticToSquareCanvas(file, size);
+  return await canvasToBlob(canvas, 'image/png', 1);
+}
+
+/* ================= Generar el pack ================= */
+/* ================= Exportar GIFs originales (sin procesar) ================= */
+const gifExportBtn = document.getElementById('gifExportBtn');
+gifExportBtn.addEventListener('click', async () => {
+  const gifItems = items.filter(it => it.isGif);
+  if(gifItems.length === 0){
+    statusEl.className = 'err';
+    statusEl.textContent = 'No hay ningún GIF cargado todavía para exportar.';
+    return;
+  }
+  statusEl.className = '';
+  statusEl.textContent = `Empaquetando ${gifItems.length} GIF originales…`;
+  try{
+    const zip = new JSZip();
+    gifItems.forEach((it, i) => {
+      const safeName = (it.file.name || `sticker_${i+1}.gif`).replace(/[^a-z0-9_.\-]+/gi, '_');
+      zip.file(`${i+1}_${safeName}`, it.file);
+    });
+    const blob = await zip.generateAsync({type:'blob', compression:'DEFLATE'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'gifs_originales.zip';
+    document.body.appendChild(a); a.click(); a.remove();
+    statusEl.className = 'ok';
+    statusEl.textContent = `Listo, ${gifItems.length} GIF descargados en gifs_originales.zip. Ábrelos uno por uno con la función de "sticker animado" de tu app.`;
+  }catch(err){
+    console.error(err);
+    statusEl.className = 'err';
+    statusEl.textContent = 'No pude armar el zip de GIFs: ' + err.message;
+  }
+});
+
+const CAT_FRAMES = ['🐾','😺','🐱','😸'];
+
+buildBtn.addEventListener('click', async () => {
+  if(items.length < 3) return;
+  buildBtn.disabled = true;
+  shareBtn.classList.remove('show');
+  statusEl.className = '';
+  statusEl.textContent = '';
+  setProgress(0, 'Empezando… 🐾');
+  const allowAnimated = animatedToggle.checked;
+  conversionReport = { compressed: 0, downgraded: 0, oversizedPassthrough: 0 };
+
+  try{
+    const zip = new JSZip();
+    const title = (titleInput.value || 'Mis Stickers').trim();
+    const author = (authorInput.value || 'Generado con Sticker Toolkit').trim();
+    zip.file('title.txt', title);
+    zip.file('author.txt', author);
+
+    const base = Date.now();
+    const totalSteps = items.length + 2; // + tray icon + empaquetado
+
+    for(let i=0;i<items.length;i++){
+      const pct = Math.round(((i) / totalSteps) * 100);
+      progressCat.textContent = CAT_FRAMES[i % CAT_FRAMES.length];
+      setProgress(pct, `Convirtiendo sticker ${i+1} de ${items.length}… ${pct}%`);
+      const it = items[i];
+      const name = String(base + i);
+      const webpBlob = await stickerToWebpBlob(it.file, 512, allowAnimated);
+      zip.file(`${name}.webp`, webpBlob);
+    }
+
+    setProgress(Math.round((items.length / totalSteps) * 100), 'Generando ícono de bandeja… 🎀');
+    const trayItem = items.find(it => it.id === trayId) || items[0];
+    const trayPng = await stickerFirstFramePngBlob(trayItem.file, 96);
+    zip.file(`${base}.png`, trayPng);
+
+    setProgress(Math.round(((items.length+1) / totalSteps) * 100), 'Empaquetando .wastickers… 📦');
+    const blob = await zip.generateAsync({type:'blob', compression:'DEFLATE'});
+    const safeTitle = title.replace(/[^a-z0-9_\-]+/gi, '_') || 'stickers';
+    const filename = `${safeTitle}.wastickers`;
+
+    setProgress(100, '¡Listo! 🎉');
+    lastPackFile = new File([blob], filename, {type:'application/zip'});
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+
+    statusEl.className = 'ok';
+    let msg = '¡Listo! Pack descargado 🎉 Ábrelo con tu app de stickers para importarlo.';
+    const notes = [];
+    if(conversionReport.compressed > 0) notes.push(`${conversionReport.compressed} GIF se comprimieron para cumplir el límite de WhatsApp`);
+    if(conversionReport.downgraded > 0) notes.push(`${conversionReport.downgraded} no cupieron animados y se dejaron como imagen fija`);
+    if(conversionReport.oversizedPassthrough > 0) notes.push(`${conversionReport.oversizedPassthrough} WEBP no se pudieron decodificar y se mandaron tal cual (puede que WhatsApp los rechace por tamaño)`);
+    if(notes.length) msg += ' (' + notes.join('; ') + '.)';
+    statusEl.textContent = msg;
+
+    if(navigator.canShare && navigator.canShare({ files: [lastPackFile] })){
+      shareBtn.classList.add('show');
+    }
+  }catch(err){
+    console.error(err);
+    statusEl.className = 'err';
+    statusEl.textContent = 'Algo falló al generar el pack: ' + err.message;
+    hideProgress();
+  }finally{
+    buildBtn.disabled = items.length < 3;
+  }
+});
+
+shareBtn.addEventListener('click', async () => {
+  if(!lastPackFile) return;
+  if(!navigator.share){
+    statusEl.className = 'err';
+    statusEl.textContent = 'Este navegador no soporta compartir archivos directamente. Usa el .wastickers que ya se descargó (revisa tu carpeta de Descargas) y ábrelo desde ahí con tu app de stickers.';
+    return;
+  }
+  try{
+    await navigator.share({
+      files: [lastPackFile],
+      title: 'Pack de stickers',
+      text: 'Ábrelo con tu app de stickers para importarlo a WhatsApp'
+    });
+    statusEl.className = 'ok';
+    statusEl.textContent = 'Listo, se abrió el menú de compartir 🎉';
+  }catch(err){
+    if(err.name === 'AbortError') return; // el usuario cerró el menú, no es un error
+    console.warn('No se pudo compartir:', err);
+    statusEl.className = 'err';
+    statusEl.textContent = 'No se pudo abrir el menú de compartir aquí (puede estar bloqueado por el navegador). Usa el .wastickers que ya se descargó en tu carpeta de Descargas y ábrelo desde ahí con tu app de stickers.';
+  }
+});
+</script>
+</body>
+</html>
