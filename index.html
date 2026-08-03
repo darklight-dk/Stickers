@@ -154,6 +154,15 @@
     margin-top:8px;
     letter-spacing:.02em;
   }
+  .progress-eta{
+    text-align:center;
+    font-size:13px;
+    font-weight:700;
+    margin-top:6px;
+    color:var(--sticker-teal);
+    font-variant-numeric:tabular-nums;
+    min-height:16px;
+  }
   .compat-row{
     display:flex;align-items:flex-start;gap:10px;
     margin-top:16px;padding-top:16px;
@@ -242,6 +251,7 @@
         <span class="progress-cat" id="progressCat">🐾</span>
       </div>
       <p class="progress-label" id="progressLabel"></p>
+      <p class="progress-eta" id="progressEta"></p>
       <p class="progress-caption">Ten un poco de paciencia, los GIF tardan un poquito en procesar 🎞️😽</p>
     </div>
     <p id="status"></p>
@@ -293,6 +303,7 @@ const progressWrap = document.getElementById('progressWrap');
 const progressFill = document.getElementById('progressFill');
 const progressCat = document.getElementById('progressCat');
 const progressLabel = document.getElementById('progressLabel');
+const progressEta = document.getElementById('progressEta');
 const shareBtn = document.getElementById('shareBtn');
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif)$/i;
 let lastPackFile = null;
@@ -305,6 +316,46 @@ function setProgress(pct, label){
 function hideProgress(){
   progressWrap.classList.remove('show');
   progressFill.style.width = '0%';
+  stopEtaTicker();
+}
+
+/* ================= Cuenta regresiva del tiempo estimado =================
+   En vez de solo recalcular el ETA cuando termina un sticker (lo que lo dejaba
+   "congelado" varios segundos si un GIF pesado tardaba), este ticker baja
+   segundo a segundo en pantalla y se re-sincroniza con la estimación real
+   cada vez que hay progreso nuevo, para que nunca se desfase demasiado. */
+let etaSecondsLeft = null;
+let etaIntervalId = null;
+
+function tickEtaDisplay(){
+  if(etaSecondsLeft == null){ progressEta.textContent = ''; return; }
+  progressEta.textContent = etaSecondsLeft > 0
+    ? `⏳ Tiempo estimado restante: ${formatEta(etaSecondsLeft)}`
+    : '⏳ Terminando…';
+}
+function startEtaTicker(){
+  stopEtaTicker();
+  etaIntervalId = setInterval(() => {
+    if(etaSecondsLeft != null && etaSecondsLeft > 0) etaSecondsLeft -= 1;
+    tickEtaDisplay();
+  }, 1000);
+}
+function stopEtaTicker(){
+  if(etaIntervalId != null){ clearInterval(etaIntervalId); etaIntervalId = null; }
+  etaSecondsLeft = null;
+  progressEta.textContent = '';
+}
+// Re-sincroniza el contador con una nueva estimación real.
+// smooth=true mezcla el valor nuevo con el actual en vez de reemplazarlo de golpe,
+// para que no salte de "5s" a "20s" solo porque un sticker pesado terminó junto
+// con uno liviano (los workers en paralelo terminan en ráfagas, no de forma pareja).
+function updateEtaEstimate(seconds, smooth){
+  if(seconds == null){ etaSecondsLeft = null; tickEtaDisplay(); return; }
+  const target = Math.max(0, seconds);
+  etaSecondsLeft = (smooth && etaSecondsLeft != null)
+    ? Math.round(etaSecondsLeft * 0.65 + target * 0.35)
+    : Math.round(target);
+  tickEtaDisplay();
 }
 
 /* ================= Entradas: imágenes sueltas ================= */
@@ -647,22 +698,32 @@ function loadWebpModule(){
   return webpModulePromise;
 }
 
-async function buildAnimatedWebp(frameCanvases, canvasW, canvasH, qualityPct){
+function resizeFrameToImageData(imageData, srcW, srcH, size){
+  const canvas = imageDataToSquareCanvas(imageData, srcW, srcH, size);
+  return canvas.getContext('2d').getImageData(0, 0, size, size);
+}
+
+async function buildAnimatedWebp(frameDataList, canvasW, canvasH, qualityPct){
   const module = await loadWebpModule();
   const frameVector = new module.VectorWebPAnimationFrame();
-  for(const f of frameCanvases){
-    const ctx = f.canvas.getContext('2d');
-    const imgData = ctx.getImageData(0, 0, canvasW, canvasH);
-    frameVector.push_back({
-      duration: Math.max(Math.round(f.delay), 20),
-      data: new Uint8Array(imgData.data.buffer.slice(0)),
-      config: { lossless: 0, quality: qualityPct },
-      has_config: true
-    });
+  try{
+    for(const f of frameDataList){
+      frameVector.push_back({
+        duration: Math.max(Math.round(f.delay), 20),
+        data: new Uint8Array(f.imageData.data.buffer.slice(0)),
+        config: { lossless: 0, quality: qualityPct },
+        has_config: true
+      });
+    }
+    const bytes = module.encodeAnimation(canvasW, canvasH, true, frameVector);
+    if(!bytes) throw new Error('El encoder no devolvió datos');
+    return new Blob([bytes], {type:'image/webp'});
+  }finally{
+    // el vector vive en la memoria de WebAssembly, no en el garbage collector de JS:
+    // si no lo liberamos a mano aquí, se queda ocupando memoria para siempre y el navegador
+    // se pone cada vez más lento hasta fallar en packs largos.
+    try{ frameVector.delete(); }catch(e){ /* noop */ }
   }
-  const bytes = module.encodeAnimation(canvasW, canvasH, true, frameVector);
-  if(!bytes) throw new Error('El encoder no devolvió datos');
-  return new Blob([bytes], {type:'image/webp'});
 }
 
 /* ================= Límites de WhatsApp y compresión automática ================= */
@@ -695,12 +756,27 @@ async function compressAnimatedToBudget(composedFrames, size, budget){
 
   let qualityPct = 80; // libwebp usa escala 0-100
   let wasCompressed = false;
+
+  // El resize (drawImage + getImageData) es lo más caro de todo el proceso.
+  // Antes se repetía en cada uno de los hasta 14 intentos aunque solo cambiara
+  // la calidad. Ahora se cachea y solo se recalcula cuando de verdad cambia
+  // la lista de frames (al soltar frames), no cuando solo baja la calidad.
+  let cachedFramesRef = null;
+  let cachedFrameData = null;
+  function getFrameData(){
+    if(cachedFramesRef !== frames){
+      cachedFrameData = frames.map(fr => ({
+        imageData: resizeFrameToImageData(fr.imageData, fr.imageData.width, fr.imageData.height, size),
+        delay: fr.delay
+      }));
+      cachedFramesRef = frames;
+    }
+    return cachedFrameData;
+  }
+
   for(let attempt=0; attempt<14; attempt++){
-    const frameCanvases = frames.map(fr => ({
-      canvas: imageDataToSquareCanvas(fr.imageData, fr.imageData.width, fr.imageData.height, size),
-      delay: fr.delay
-    }));
-    const blob = await buildAnimatedWebp(frameCanvases, size, size, qualityPct);
+    const frameData = getFrameData();
+    const blob = await buildAnimatedWebp(frameData, size, size, qualityPct);
     if(blob.size <= budget || (qualityPct <= 30 && frames.length <= 6)){
       if(wasCompressed) conversionReport.compressed++;
       return { blob, ok: blob.size <= budget };
@@ -806,6 +882,448 @@ async function stickerFirstFramePngBlob(file, size){
   const canvas = await staticToSquareCanvas(file, size);
   return await canvasToBlob(canvas, 'image/png', 1);
 }
+/* ================= Pool de Web Workers: convierte varios stickers a la vez =================
+   Antes cada sticker se procesaba uno por uno en el hilo principal. Como el motor
+   libwebp (WASM) no tiene threads propios, la única forma de usar varios núcleos de
+   verdad es repartir los stickers entre varios Web Workers, cada uno con su propia
+   instancia del encoder. El tamaño de salida sigue siendo 512x512 (el que exige
+   WhatsApp) — eso no cambia, solo se reparte el trabajo.
+   Si el navegador no soporta Worker módulos, OffscreenCanvas o createImageBitmap,
+   se cae automáticamente al modo secuencial de siempre (no rompe nada). */
+const supportsWorkerPipeline = (typeof Worker !== 'undefined') &&
+  (typeof OffscreenCanvas !== 'undefined') &&
+  (typeof createImageBitmap !== 'undefined');
+
+const WORKER_SOURCE = `
+/* --- Copia adaptada a Worker de las funciones de decodificación/compresión --- */
+function drawContain(ctx, source, srcW, srcH, size){
+  ctx.clearRect(0,0,size,size);
+  const scale = Math.min(size / srcW, size / srcH);
+  const w = srcW * scale, h = srcH * scale;
+  const x = (size - w) / 2, y = (size - h) / 2;
+  ctx.drawImage(source, x, y, w, h);
+}
+
+async function staticToSquareCanvas(file, size){
+  const bitmap = await createImageBitmap(file);
+  const canvas = new OffscreenCanvas(size, size);
+  drawContain(canvas.getContext('2d'), bitmap, bitmap.width, bitmap.height, size);
+  bitmap.close();
+  return canvas;
+}
+
+function canvasToBlob(canvas, type, quality){
+  return canvas.convertToBlob({ type, quality });
+}
+
+function parseGIF(buf){
+  const data = new Uint8Array(buf);
+  let p = 6;
+  function u16(){ const v = data[p] | (data[p+1] << 8); p += 2; return v; }
+  const screenWidth = u16();
+  const screenHeight = u16();
+  const packed = data[p++];
+  const gctFlag = (packed & 0x80) !== 0;
+  const gctSize = 2 << (packed & 0x07);
+  p += 2;
+  let gct = null;
+  if(gctFlag){
+    gct = [];
+    for(let i=0;i<gctSize;i++){ gct.push([data[p],data[p+1],data[p+2]]); p += 3; }
+  }
+  const frames = [];
+  let transparentIndex = -1, disposalMethod = 0, delayTime = 10;
+
+  while(p < data.length){
+    const blockId = data[p++];
+    if(blockId === 0x21){
+      const label = data[p++];
+      if(label === 0xF9){
+        p++;
+        const gce = data[p++];
+        disposalMethod = (gce >> 2) & 0x07;
+        const transpFlag = (gce & 0x01) !== 0;
+        delayTime = u16();
+        const ti = data[p++];
+        transparentIndex = transpFlag ? ti : -1;
+        p++;
+      } else {
+        let size;
+        while((size = data[p++]) !== 0) p += size;
+      }
+    } else if(blockId === 0x2C){
+      const left = u16(), top = u16(), width = u16(), height = u16();
+      const packedID = data[p++];
+      const lctFlag = (packedID & 0x80) !== 0;
+      const interlace = (packedID & 0x40) !== 0;
+      const lctSize = 2 << (packedID & 0x07);
+      let colorTable = gct;
+      if(lctFlag){
+        colorTable = [];
+        for(let i=0;i<lctSize;i++){ colorTable.push([data[p],data[p+1],data[p+2]]); p += 3; }
+      }
+      const minCodeSize = data[p++];
+      const codeBytes = [];
+      let size;
+      while((size = data[p++]) !== 0){
+        for(let i=0;i<size;i++) codeBytes.push(data[p+i]);
+        p += size;
+      }
+      let indices = lzwDecode(minCodeSize, codeBytes, width * height);
+      if(interlace) indices = deinterlace(indices, width, height);
+      frames.push({ left, top, width, height, colorTable, indices, transparentIndex, disposalMethod, delay: delayTime * 10 });
+      transparentIndex = -1; disposalMethod = 0; delayTime = 10;
+    } else if(blockId === 0x3B){
+      break;
+    } else {
+      break;
+    }
+  }
+  return { width: screenWidth, height: screenHeight, frames };
+}
+
+function lzwDecode(minCodeSize, data, pixelCount){
+  const CLEAR = 1 << minCodeSize;
+  const EOI = CLEAR + 1;
+  let codeSize, dict;
+  function resetDict(){
+    dict = [];
+    for(let i=0;i<CLEAR;i++) dict[i] = [i];
+    dict[CLEAR] = null; dict[EOI] = null;
+    codeSize = minCodeSize + 1;
+  }
+  resetDict();
+  const output = new Uint8Array(pixelCount);
+  let outPos = 0, bitBuf = 0, bitCount = 0, bytePos = 0, prev = null;
+  function readCode(){
+    while(bitCount < codeSize){
+      bitBuf |= (data[bytePos++] || 0) << bitCount;
+      bitCount += 8;
+    }
+    const code = bitBuf & ((1 << codeSize) - 1);
+    bitBuf >>= codeSize; bitCount -= codeSize;
+    return code;
+  }
+  while(outPos < pixelCount && bytePos <= data.length){
+    const code = readCode();
+    if(code === CLEAR){ resetDict(); prev = null; continue; }
+    if(code === EOI) break;
+    let entry;
+    if(dict[code]) entry = dict[code];
+    else if(code === dict.length && prev) entry = prev.concat([prev[0]]);
+    else break;
+    for(let i=0;i<entry.length && outPos<pixelCount;i++) output[outPos++] = entry[i];
+    if(prev){
+      dict.push(prev.concat([entry[0]]));
+      if(dict.length === (1 << codeSize) && codeSize < 12) codeSize++;
+    }
+    prev = entry;
+  }
+  return output;
+}
+
+function deinterlace(indices, width, height){
+  const out = new Uint8Array(indices.length);
+  const passes = [[0,8],[4,8],[2,4],[1,2]];
+  let srcRow = 0;
+  for(const [start, step] of passes){
+    for(let row = start; row < height; row += step){
+      const s = srcRow * width, d = row * width;
+      for(let x=0;x<width;x++) out[d+x] = indices[s+x];
+      srcRow++;
+    }
+  }
+  return out;
+}
+
+function composeGifFrames(gif){
+  const { width, height, frames } = gif;
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0,0,width,height);
+  const composed = [];
+  let pendingDisposal = 0, pendingRect = null, snapshot = null;
+
+  for(const frame of frames){
+    if(pendingDisposal === 2 && pendingRect){
+      ctx.clearRect(pendingRect.left, pendingRect.top, pendingRect.width, pendingRect.height);
+    } else if(pendingDisposal === 3 && snapshot){
+      ctx.putImageData(snapshot, 0, 0);
+    }
+    if(frame.disposalMethod === 3){
+      snapshot = ctx.getImageData(0, 0, width, height);
+    }
+    const table = frame.colorTable || [];
+    const frameImgData = ctx.createImageData(frame.width, frame.height);
+    for(let i=0;i<frame.indices.length;i++){
+      const idx = frame.indices[i], o = i*4;
+      if(idx === frame.transparentIndex){
+        frameImgData.data[o+3] = 0;
+      } else {
+        const c = table[idx] || [0,0,0];
+        frameImgData.data[o] = c[0]; frameImgData.data[o+1] = c[1];
+        frameImgData.data[o+2] = c[2]; frameImgData.data[o+3] = 255;
+      }
+    }
+    const tmp = new OffscreenCanvas(frame.width, frame.height);
+    tmp.getContext('2d').putImageData(frameImgData, 0, 0);
+    ctx.drawImage(tmp, frame.left, frame.top);
+
+    composed.push({ imageData: ctx.getImageData(0, 0, width, height), delay: Math.max(frame.delay || 100, 20) });
+    pendingDisposal = frame.disposalMethod;
+    pendingRect = { left: frame.left, top: frame.top, width: frame.width, height: frame.height };
+  }
+  return { width, height, frames: composed };
+}
+
+function imageDataToSquareCanvas(imageData, srcW, srcH, size){
+  const src = new OffscreenCanvas(srcW, srcH);
+  src.getContext('2d').putImageData(imageData, 0, 0);
+  const canvas = new OffscreenCanvas(size, size);
+  drawContain(canvas.getContext('2d'), src, srcW, srcH, size);
+  return canvas;
+}
+
+let webpModulePromise = null;
+function loadWebpModule(){
+  if(!webpModulePromise){
+    webpModulePromise = import('https://cdn.jsdelivr.net/npm/wasm-webp@0.1.0/dist/esm/webp-wasm.js')
+      .then(mod => mod.default());
+  }
+  return webpModulePromise;
+}
+
+function resizeFrameToImageData(imageData, srcW, srcH, size){
+  const canvas = imageDataToSquareCanvas(imageData, srcW, srcH, size);
+  return canvas.getContext('2d').getImageData(0, 0, size, size);
+}
+
+async function buildAnimatedWebp(frameDataList, canvasW, canvasH, qualityPct){
+  const module = await loadWebpModule();
+  const frameVector = new module.VectorWebPAnimationFrame();
+  try{
+    for(const f of frameDataList){
+      frameVector.push_back({
+        duration: Math.max(Math.round(f.delay), 20),
+        data: new Uint8Array(f.imageData.data.buffer.slice(0)),
+        config: { lossless: 0, quality: qualityPct },
+        has_config: true
+      });
+    }
+    const bytes = module.encodeAnimation(canvasW, canvasH, true, frameVector);
+    if(!bytes) throw new Error('El encoder no devolvió datos');
+    return new Blob([bytes], {type:'image/webp'});
+  }finally{
+    try{ frameVector.delete(); }catch(e){ /* noop */ }
+  }
+}
+
+const STATIC_LIMIT = 100 * 1024;
+const ANIMATED_LIMIT = 500 * 1024;
+
+function dropEveryOtherFrame(frames){
+  const out = [];
+  for(let i=0;i<frames.length;i+=2){
+    const a = frames[i], b = frames[i+1];
+    out.push({ imageData: a.imageData, delay: a.delay + (b ? b.delay : 0) });
+  }
+  return out;
+}
+
+async function compressStaticToBudget(canvas, budget){
+  let quality = 0.92;
+  let blob = await canvasToBlob(canvas, 'image/webp', quality);
+  while(blob.size > budget && quality > 0.3){
+    quality -= 0.12;
+    blob = await canvasToBlob(canvas, 'image/webp', quality);
+  }
+  return blob;
+}
+
+async function compressAnimatedToBudget(composedFrames, size, budget, report){
+  let frames = composedFrames;
+  while(frames.length > 60) frames = dropEveryOtherFrame(frames);
+
+  let qualityPct = 80;
+  let wasCompressed = false;
+  let cachedFramesRef = null;
+  let cachedFrameData = null;
+  function getFrameData(){
+    if(cachedFramesRef !== frames){
+      cachedFrameData = frames.map(fr => ({
+        imageData: resizeFrameToImageData(fr.imageData, fr.imageData.width, fr.imageData.height, size),
+        delay: fr.delay
+      }));
+      cachedFramesRef = frames;
+    }
+    return cachedFrameData;
+  }
+
+  for(let attempt=0; attempt<14; attempt++){
+    const frameData = getFrameData();
+    const blob = await buildAnimatedWebp(frameData, size, size, qualityPct);
+    if(blob.size <= budget || (qualityPct <= 30 && frames.length <= 6)){
+      if(wasCompressed) report.compressed++;
+      return { blob, ok: blob.size <= budget };
+    }
+    wasCompressed = true;
+    if(qualityPct > 35){
+      qualityPct -= 15;
+    } else if(frames.length > 6){
+      frames = dropEveryOtherFrame(frames);
+    } else {
+      qualityPct -= 5;
+    }
+  }
+  return { blob: null, ok: false };
+}
+
+async function isAnimatedWebp(file){
+  try{
+    const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+    const str = String.fromCharCode.apply(null, head);
+    return str.slice(0,4) === 'RIFF' && str.slice(8,12) === 'WEBP' && str.includes('ANIM');
+  }catch(e){ return false; }
+}
+
+async function isRealGif(file){
+  try{
+    const head = new Uint8Array(await file.slice(0, 6).arrayBuffer());
+    const str = String.fromCharCode.apply(null, head);
+    return str === 'GIF87a' || str === 'GIF89a';
+  }catch(e){
+    return file.type === 'image/gif' || /\.gif$/i.test(file.name || '');
+  }
+}
+
+async function stickerToWebpBlob(file, size, allowAnimated, report){
+  if(await isAnimatedWebp(file)){
+    try{
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const module = await loadWebpModule();
+      const decoded = module.decodeAnimation(buf, true);
+      if(decoded && decoded.length > 0){
+        const composedFrames = decoded.map(fr => ({
+          imageData: new ImageData(new Uint8ClampedArray(fr.data), fr.width, fr.height),
+          delay: Math.max(fr.duration || 100, 20)
+        }));
+        if(allowAnimated && composedFrames.length > 1){
+          const result = await compressAnimatedToBudget(composedFrames, size, ANIMATED_LIMIT, report);
+          if(result.blob && result.ok) return result.blob;
+          report.downgraded++;
+        }
+        const first = composedFrames[0];
+        const canvas = imageDataToSquareCanvas(first.imageData, first.imageData.width, first.imageData.height, size);
+        return await compressStaticToBudget(canvas, STATIC_LIMIT);
+      }
+    }catch(err){
+      report.oversizedPassthrough = (report.oversizedPassthrough || 0) + 1;
+      return file;
+    }
+  }
+  const isGif = await isRealGif(file);
+  if(isGif){
+    try{
+      const buf = await file.arrayBuffer();
+      const gif = parseGIF(buf);
+      const composed = composeGifFrames(gif);
+      if(allowAnimated && composed.frames.length > 1){
+        const result = await compressAnimatedToBudget(composed.frames, size, ANIMATED_LIMIT, report);
+        if(result.blob && result.ok) return result.blob;
+        report.downgraded++;
+        const canvas = imageDataToSquareCanvas(composed.frames[0].imageData, composed.width, composed.height, size);
+        return await compressStaticToBudget(canvas, STATIC_LIMIT);
+      }
+      const canvas = imageDataToSquareCanvas(composed.frames[0].imageData, composed.width, composed.height, size);
+      return await compressStaticToBudget(canvas, STATIC_LIMIT);
+    }catch(err){
+      const canvas = await staticToSquareCanvas(file, size);
+      return await compressStaticToBudget(canvas, STATIC_LIMIT);
+    }
+  }
+  const canvas = await staticToSquareCanvas(file, size);
+  return await compressStaticToBudget(canvas, STATIC_LIMIT);
+}
+
+self.onmessage = async (ev) => {
+  const msg = ev.data;
+  if(msg.type !== 'convert') return;
+  const { taskId, file, size, allowAnimated } = msg;
+  const report = { compressed:0, downgraded:0, oversizedPassthrough:0 };
+  try{
+    const blob = await stickerToWebpBlob(file, size, allowAnimated, report);
+    self.postMessage({ type:'result', taskId, blob, report });
+  }catch(err){
+    self.postMessage({ type:'error', taskId, message: (err && err.message) || String(err) });
+  }
+};
+`;
+
+function createConversionWorker(){
+  const blob = new Blob([WORKER_SOURCE], { type: 'text/javascript' });
+  const url = URL.createObjectURL(blob);
+  const worker = new Worker(url, { type: 'module' });
+  worker._blobUrl = url;
+  return worker;
+}
+
+/* Reparte items.length tareas entre un pool de workers y llama a onItemDone(completadosHastaAhora, reportDelta)
+   cada vez que termina una. Devuelve un array de blobs en el mismo orden que items. */
+async function convertItemsInParallel(items, size, allowAnimated, onItemDone, onStart){
+  const workerCount = Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2, items.length));
+  if(onStart) onStart(workerCount);
+  const workers = [];
+  for(let i=0;i<workerCount;i++) workers.push(createConversionWorker());
+
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  let completed = 0;
+  let taskCounter = 0;
+
+  try{
+    await Promise.all(workers.map(worker => new Promise((resolveWorker, rejectWorker) => {
+      let settled = false;
+      function finish(err){
+        if(settled) return;
+        settled = true;
+        worker.removeEventListener('message', handleMessage);
+        worker.removeEventListener('error', handleError);
+        if(err) rejectWorker(err); else resolveWorker();
+      }
+      function assignNext(){
+        if(nextIndex >= items.length){ finish(); return; }
+        const idx = nextIndex++;
+        const taskId = ++taskCounter;
+        const it = items[idx];
+        worker.postMessage({ type:'convert', taskId, file: it.file, size, allowAnimated });
+        worker._currentTaskId = taskId;
+        worker._currentIdx = idx;
+      }
+      function handleMessage(ev){
+        const msg = ev.data;
+        if(!msg || msg.taskId !== worker._currentTaskId) return;
+        if(msg.type === 'error'){ finish(new Error(msg.message)); return; }
+        results[worker._currentIdx] = msg.blob;
+        completed++;
+        onItemDone(completed, msg.report);
+        assignNext();
+      }
+      function handleError(err){
+        finish(err instanceof Error ? err : new Error((err && err.message) || 'Error en el worker'));
+      }
+      worker.addEventListener('message', handleMessage);
+      worker.addEventListener('error', handleError);
+      assignNext();
+    })));
+  } finally {
+    workers.forEach(w => {
+      w.terminate();
+      URL.revokeObjectURL(w._blobUrl);
+    });
+  }
+
+  return results;
+}
 
 /* ================= Generar el pack ================= */
 /* ================= Exportar GIFs originales (sin procesar) ================= */
@@ -841,6 +1359,14 @@ gifExportBtn.addEventListener('click', async () => {
 
 const CAT_FRAMES = ['🐾','😺','🐱','😸'];
 
+function formatEta(seconds){
+  const s = Math.round(seconds);
+  if(s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}m ${String(rem).padStart(2,'0')}s`;
+}
+
 buildBtn.addEventListener('click', async () => {
   if(items.length < 3) return;
   buildBtn.disabled = true;
@@ -860,17 +1386,82 @@ buildBtn.addEventListener('click', async () => {
 
     const base = Date.now();
     const totalSteps = items.length + 2; // + tray icon + empaquetado
+    const startTime = performance.now();
+    startEtaTicker();
 
-    for(let i=0;i<items.length;i++){
-      const pct = Math.round(((i) / totalSteps) * 100);
-      progressCat.textContent = CAT_FRAMES[i % CAT_FRAMES.length];
-      setProgress(pct, `Convirtiendo sticker ${i+1} de ${items.length}… ${pct}%`);
-      const it = items[i];
-      const name = String(base + i);
-      const webpBlob = await stickerToWebpBlob(it.file, 512, allowAnimated);
-      zip.file(`${name}.webp`, webpBlob);
+    // Recalcula el ETA usando solo las últimas completadas (ventana móvil), no el
+    // promedio desde el inicio. Con workers en paralelo terminando en ráfagas
+    // desparejas (un sticker liviano y uno pesado pueden terminar casi juntos),
+    // promediar desde el inicio hacía que el ETA saltara de "5s" a "20s" sin sentido.
+    const etaWindow = [{ time: startTime, completed: 0 }];
+    function refreshEta(completedCount){
+      const now = performance.now();
+      etaWindow.push({ time: now, completed: completedCount });
+      while(etaWindow.length > 6) etaWindow.shift();
+
+      if(completedCount === 0){ updateEtaEstimate(null); return; }
+      const oldest = etaWindow[0];
+      const windowDoneItems = completedCount - oldest.completed;
+      const windowSec = (now - oldest.time) / 1000;
+      if(windowDoneItems <= 0 || windowSec <= 0){ return; } // sin datos nuevos todavía, no toques el número
+
+      const secPerItem = windowSec / windowDoneItems;
+      const remaining = items.length - completedCount;
+      updateEtaEstimate(secPerItem * remaining, true); // true = mezclar suave, no saltar
     }
 
+    let webpBlobs = null;
+    // Camino rápido: varios Web Workers procesando stickers en paralelo (usa varios
+    // núcleos de verdad). Si el navegador no lo soporta o algo falla, se cae solo
+    // al modo secuencial de siempre — el resultado final es idéntico en ambos casos.
+    // MIN_ITEMS_FOR_WORKERS: cada worker tiene que descargar y compilar su propia
+    // instancia del motor WASM al arrancar. En packs chicos ese costo fijo pesa más
+    // de lo que se ahorra paralelizando, así que ahí conviene ir directo al camino
+    // secuencial (que ya trae el módulo cacheado del hilo principal).
+    const MIN_ITEMS_FOR_WORKERS = 4;
+    let activeWorkerCount = 0;
+    if(supportsWorkerPipeline && items.length >= MIN_ITEMS_FOR_WORKERS){
+      try{
+        webpBlobs = await convertItemsInParallel(items, 512, allowAnimated, (completed, reportDelta) => {
+          if(reportDelta){
+            conversionReport.compressed += reportDelta.compressed || 0;
+            conversionReport.downgraded += reportDelta.downgraded || 0;
+            conversionReport.oversizedPassthrough += reportDelta.oversizedPassthrough || 0;
+          }
+          const pct = Math.round((completed / totalSteps) * 100);
+          progressCat.textContent = CAT_FRAMES[completed % CAT_FRAMES.length];
+          refreshEta(completed);
+          const coreTag = activeWorkerCount > 1 ? ` · ${activeWorkerCount} núcleos 🚀` : '';
+          setProgress(pct, `Convirtiendo stickers… ${completed} de ${items.length} (${pct}%)${coreTag}`);
+        }, (workerCount) => {
+          activeWorkerCount = workerCount;
+          setProgress(0, `Usando ${workerCount} núcleo${workerCount > 1 ? 's' : ''} en paralelo 🚀`);
+        });
+      }catch(err){
+        console.warn('El pipeline en paralelo falló, se usa el modo secuencial de respaldo:', err);
+        webpBlobs = null;
+      }
+    }
+
+    if(webpBlobs){
+      webpBlobs.forEach((webpBlob, i) => {
+        zip.file(`${String(base + i)}.webp`, webpBlob);
+      });
+    } else {
+      // Modo secuencial de respaldo (idéntico al comportamiento original)
+      for(let i=0;i<items.length;i++){
+        const pct = Math.round(((i) / totalSteps) * 100);
+        progressCat.textContent = CAT_FRAMES[i % CAT_FRAMES.length];
+        refreshEta(i);
+        setProgress(pct, `Convirtiendo sticker ${i+1} de ${items.length}… ${pct}%`);
+        const it = items[i];
+        const name = String(base + i);
+        const webpBlob = await stickerToWebpBlob(it.file, 512, allowAnimated);
+        zip.file(`${name}.webp`, webpBlob);
+      }
+    }
+
+    updateEtaEstimate(null);
     setProgress(Math.round((items.length / totalSteps) * 100), 'Generando ícono de bandeja… 🎀');
     const trayItem = items.find(it => it.id === trayId) || items[0];
     const trayPng = await stickerFirstFramePngBlob(trayItem.file, 96);
@@ -882,6 +1473,7 @@ buildBtn.addEventListener('click', async () => {
     const filename = `${safeTitle}.wastickers`;
 
     setProgress(100, '¡Listo! 🎉');
+    stopEtaTicker();
     lastPackFile = new File([blob], filename, {type:'application/zip'});
 
     const url = URL.createObjectURL(blob);
